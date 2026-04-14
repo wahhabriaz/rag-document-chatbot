@@ -33,11 +33,9 @@ ENV/
 .virtualenv/
 
 # ── Data & Uploads ────────────────────────────
-data/uploads/
-*.pdf
-*.docx
-*.doc
-*.txt
+# Ignore uploaded files but keep the directory tracked via .gitkeep
+data/uploads/*
+!data/uploads/.gitkeep
 
 # ── Vector Store Artifacts ────────────────────
 data/vectorstore/
