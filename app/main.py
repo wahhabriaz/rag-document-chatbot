@@ -28,7 +28,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import streamlit as st
 
+import time
+
 import config.settings as settings
+from config.validator import check_provider, get_all_statuses
 from core.embeddings import (
     get_embedding_provider,
     list_supported_providers as list_embedding_providers,
@@ -119,6 +122,7 @@ def process_documents(
     Returns:
         True on success, False if any step failed (errors shown inline).
     """
+    start_time = time.time()
     progress = st.progress(0, text="Saving uploaded files…")
 
     # ── Step 1: Save files ────────────────────────────────────────────────────
@@ -181,6 +185,8 @@ def process_documents(
     progress.progress(100, text="Done!")
     progress.empty()
 
+    elapsed = round(time.time() - start_time, 1)
+
     # Persist results to session state
     st.session_state.pipeline = pipeline
     st.session_state.documents_processed = True
@@ -188,6 +194,7 @@ def process_documents(
         **stats,
         "num_files": len(file_paths),
         "num_pages": len(documents),
+        "processing_time_sec": elapsed,
     }
     st.session_state.active_llm_provider = llm_provider_name
     st.session_state.active_embedding_provider = embedding_provider_name
@@ -199,6 +206,52 @@ def process_documents(
         stats["total_chunks"],
     )
     return True
+
+
+# ── Provider status ───────────────────────────────────────────────────────────
+
+def _render_provider_status(
+    llm_provider_name: str,
+    embedding_provider_name: str,
+) -> None:
+    """
+    Show a compact status row for the two selected providers and surface
+    any missing-credential errors with actionable setup hints.
+
+    Args:
+        llm_provider_name:       Currently selected LLM provider.
+        embedding_provider_name: Currently selected embedding provider.
+    """
+    llm_status = check_provider(llm_provider_name)
+    emb_status = check_provider(embedding_provider_name)
+
+    # Compact indicator row — one line per selected provider
+    def _indicator(label: str, configured: bool, status_label: str) -> str:
+        icon = "✅" if configured else "❌"
+        return f"{icon} **{label}** — {status_label}"
+
+    st.markdown(
+        _indicator("LLM", llm_status.configured, llm_status.status_label)
+    )
+    # Only show the embedding line separately if it's a different provider
+    if embedding_provider_name != llm_provider_name:
+        st.markdown(
+            _indicator(
+                "Embeddings",
+                emb_status.configured,
+                emb_status.status_label,
+            )
+        )
+
+    # Actionable error box — shown only for the selected providers
+    missing = []
+    if not llm_status.configured:
+        missing.append(("LLM", llm_status.hint))
+    if not emb_status.configured and embedding_provider_name != llm_provider_name:
+        missing.append(("Embeddings", emb_status.hint))
+
+    for role, hint in missing:
+        st.error(f"**{role} setup required**\n\n{hint}", icon="🔑")
 
 
 # ── Sidebar ───────────────────────────────────────────────────────────────────
@@ -243,6 +296,9 @@ def render_sidebar() -> tuple[str, str]:
             help="The model used to convert text into vectors for search.",
         )
 
+        # ── Provider status indicators ────────────────────────────────────────
+        _render_provider_status(llm_provider_name, embedding_provider_name)
+
         # Warn if provider changed after documents were already processed
         provider_changed = st.session_state.documents_processed and (
             llm_provider_name != st.session_state.active_llm_provider
@@ -269,10 +325,19 @@ def render_sidebar() -> tuple[str, str]:
         )
 
         if uploaded_files:
+            providers_ready = (
+                check_provider(llm_provider_name).configured
+                and check_provider(embedding_provider_name).configured
+            )
             process_clicked = st.button(
                 "⚡ Process Documents",
                 use_container_width=True,
                 type="primary",
+                disabled=not providers_ready,
+                help=(
+                    None if providers_ready
+                    else "Configure both providers before processing."
+                ),
             )
             if process_clicked:
                 success = process_documents(
@@ -284,8 +349,8 @@ def render_sidebar() -> tuple[str, str]:
                     stats = st.session_state.processing_stats
                     st.success(
                         f"✅ Ready! Indexed **{stats['num_files']}** file(s) "
-                        f"→ **{stats['total_chunks']}** chunks.",
-                        icon="✅",
+                        f"→ **{stats['total_chunks']}** chunks "
+                        f"in {stats.get('processing_time_sec', '?')}s.",
                     )
         else:
             st.info("Upload one or more documents to get started.", icon="ℹ️")
@@ -300,6 +365,7 @@ def render_sidebar() -> tuple[str, str]:
             col2.metric("Chunks", stats.get("total_chunks", 0))
             col1.metric("Pages", stats.get("num_pages", 0))
             col2.metric("Avg Chunk", f"{stats.get('avg_chunk_length', 0)} ch")
+            st.caption(f"Built in {stats.get('processing_time_sec', '?')}s")
 
             st.markdown("---")
             st.caption(
